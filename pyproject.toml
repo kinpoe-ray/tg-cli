@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tg-history-cli"
+version = "0.1.0"
+description = "Read Telegram conversations from the terminal"
+requires-python = ">=3.10"
+dependencies = ["Telethon>=1.42,<2"]
+readme = "README.md"
+
+[project.scripts]
+tg = "tg_cli:main"
+
+[tool.setuptools]
+py-modules = ["tg_cli"]
