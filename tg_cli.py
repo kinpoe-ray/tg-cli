@@ -1,4 +1,4 @@
-"""A small, read-only Telegram history CLI."""
+"""Read, send and edit Telegram messages from the terminal."""
 
 import argparse
 import asyncio
@@ -13,7 +13,13 @@ import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
 
-from telethon import TelegramClient, errors, utils
+from telethon import TelegramClient, errors, types, utils
+
+from tg_export import read_export
+import tg_skill
+
+
+VERSION = "0.4.0"
 
 
 class UsageError(Exception):
@@ -21,21 +27,37 @@ class UsageError(Exception):
 
 
 def arguments(argv):
-    p = argparse.ArgumentParser(prog="tg", description="从 Telegram 读取会话和消息。")
-    p.add_argument("--version", action="version", version="tg 0.1.0")
+    p = argparse.ArgumentParser(prog="tg", description="离线查询 Telegram Desktop 导出文件，或登录后查找会话、读取、发送和编辑消息。")
+    p.add_argument("--version", action="version", version=f"tg {VERSION}")
     commands = p.add_subparsers(dest="command", required=True)
+    tg_skill.add_command(commands)
     commands.add_parser("login", help="登录个人账号或检查现有会话")
     chats = commands.add_parser("chats", help="列出会话，可按名称查找")
     chats.add_argument("query", nargs="?", default="", help="名称包含的文字")
-    read = commands.add_parser("read", help="按时间顺序读取消息")
-    read.add_argument("chat", help="完整会话名称、带符号的会话 ID 或 @username")
+    read = commands.add_parser("read", help="读取会话或离线查询单个聊天导出文件",
+                               description="指定在线会话，或用 --from-export 离线读取单个聊天。两者选一。")
+    source = read.add_mutually_exclusive_group(required=True)
+    chat_help = "完整会话名称、带符号的会话 ID 或 @username"
+    source.add_argument("chat", nargs="?", help=chat_help)
+    source.add_argument("--from-export", type=Path, metavar="FILE", help="Telegram Desktop 单个聊天的 JSON 文件，无需登录")
+    send = commands.add_parser("send", help="发送一条纯文本消息")
+    edit = commands.add_parser("edit", help="修改指定消息的文本")
+    for sub in (send, edit):
+        sub.add_argument("chat", help=chat_help)
+    edit.add_argument("message_id", type=int, help="该会话中的消息 ID")
+    for sub in (send, edit):
+        sub.add_argument("text", help="消息全文（含空格时请加引号）")
     read.add_argument("--yesterday", action="store_true", help="读取本地时区昨天的全部消息")
     read.add_argument("--since", metavar="DATE", help="从本地日期开始（含）")
     read.add_argument("--until", metavar="DATE", help="到本地日期为止（不含）")
     read.add_argument("-n", "--limit", type=int, help="取范围中最新的 N 条")
-    for sub in (chats, read):
+    for sub in (chats, read, send, edit):
         sub.add_argument("--jsonl", action="store_true", help="每行输出一条 UTF-8 JSON")
     args = p.parse_args(argv)
+    if args.command in ("send", "edit") and not args.text.strip():
+        p.error("消息正文不能为空")
+    if args.command == "edit" and not 1 <= args.message_id <= 2147483647:
+        p.error("消息 ID 必须是有效的正整数")
     if args.command == "read":
         if args.limit is not None and args.limit < 1:
             p.error("--limit 必须为正整数")
@@ -124,21 +146,24 @@ def dialog_row(d):
 async def resolve(client, selector):
     if selector.startswith("@"):
         try:
-            return await client.get_input_entity(selector)
+            # Resolve the current owner of a public username before targeting it.
+            return await client.get_entity(selector)
         except ValueError as e:
             raise UsageError(f"找不到 {printable(selector)}") from e
     by_id = re.fullmatch(r"-?\d+", selector)
     matches = []
     async for d in client.iter_dialogs(ignore_migrated=True):
-        if by_id and str(d.id) == selector:
-            return d.input_entity
+        if by_id:
+            if str(d.id) == selector:
+                return d.input_entity
+            continue
         if (d.name or "").casefold() == selector.casefold():
             matches.append(d)
     if len(matches) == 1:
         return matches[0].input_entity
     if matches:
         candidates = "\n".join(f"  {d.id}  {printable(d.name)}" for d in matches)
-        raise UsageError(f"会话重名，请用 ID 运行 tg read\n{candidates}")
+        raise UsageError(f"会话重名，请用会话 ID 重试\n{candidates}")
     raise UsageError("未找到会话，请用 tg chats 查找名称和 ID")
 
 
@@ -165,16 +190,19 @@ async def history(client, peer, since, until, limit):
             yield msg
 
 
-def write_message(msg, jsonl):
-    timestamp = msg.date.astimezone()
+def online_record(msg):
     sender = utils.get_display_name(msg.sender) if msg.sender else ""
     sender = sender or msg.post_author or (str(msg.sender_id) if msg.sender_id else "")
     kind = type(msg.action).__name__ if msg.action else type(msg.media).__name__ if msg.media else "text"
-    body = msg.raw_text or ""
-    record = {"chat_id": msg.chat_id, "id": msg.id, "date": timestamp.isoformat(),
-              "sender_id": msg.sender_id, "sender": sender, "type": kind, "text": body}
-    display = printable(body, multiline=True) if body else f"[{kind}]"
-    emit(record, jsonl, f"{timestamp:%Y-%m-%d %H:%M:%S}  {printable(sender) or '—'}  {display}")
+    return {"chat_id": msg.chat_id, "id": msg.id, "date": msg.date,
+            "sender_id": msg.sender_id, "sender": sender, "type": kind, "text": msg.raw_text or ""}
+
+
+def write_record(record, jsonl):
+    timestamp = record["date"].astimezone()
+    sender = printable(record["sender"]) or "—"
+    body = printable(record["text"], multiline=True) or f"[{printable(record['type'])}]"
+    emit({**record, "date": timestamp.isoformat()}, jsonl, f"{timestamp:%Y-%m-%d %H:%M:%S}  {sender}  {body}")
 
 
 async def run(args):
@@ -186,7 +214,8 @@ async def run(args):
     if not interactive and not (folder / "account.session").is_file():
         raise UsageError("请先在交互终端运行 tg login")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    client = TelegramClient(str(folder / "account"), api_id, api_hash, receive_updates=False)
+    writing = args.command in ("send", "edit")
+    client = TelegramClient(str(folder / "account"), api_id, api_hash, receive_updates=writing)
     try:
         await client.connect()
         me = await client.get_me()
@@ -212,9 +241,24 @@ async def run(args):
                 if args.query.casefold() in row["name"].casefold():
                     emit(row, args.jsonl, f"{d.id}\t{row['type']}\t{printable(row['name'])}")
         else:
-            peer = await resolve(client, args.chat)
-            async for msg in history(client, peer, args.since, args.until, args.limit):
-                write_message(msg, args.jsonl)
+            # Saved Messages may not appear in dialogs until the first send.
+            peer = types.InputPeerSelf() if args.chat == str(me.id) else await resolve(client, args.chat)
+            if args.command == "read":
+                async for msg in history(client, peer, args.since, args.until, args.limit):
+                    write_record(online_record(msg), args.jsonl)
+                return
+            try:
+                if args.command == "send":
+                    msg = await client.send_message(peer, args.text, parse_mode=None)
+                else:
+                    msg = await client.edit_message(peer, args.message_id, args.text, parse_mode=None)
+                if msg is None:
+                    raise UsageError("未收到消息回执，请先用 tg read 核对结果")
+                message_id = msg.id
+            except errors.MessageNotModifiedError:
+                message_id = args.message_id
+            chat_id = me.id if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)
+            emit({"chat_id": chat_id, "id": message_id}, args.jsonl, str(message_id))
     finally:
         await client.disconnect()
 
@@ -224,10 +268,18 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = arguments(argv)
-    if os.name == "posix":
+    if os.name == "posix" and args.command != "skill":
         os.umask(0o077)
     try:
-        asyncio.run(run(args))
+        if args.command == "skill":
+            tg_skill.install(args, VERSION)
+        elif args.command == "read" and args.from_export is not None:
+            rows, notice = read_export(args.from_export, args.since, args.until, args.limit)
+            for row in rows:
+                write_record(row, args.jsonl)
+            print(f"tg: {notice}", file=sys.stderr)
+        else:
+            asyncio.run(run(args))
     except BrokenPipeError:
         with open(os.devnull, "w") as sink:
             os.dup2(sink.fileno(), sys.stdout.fileno())

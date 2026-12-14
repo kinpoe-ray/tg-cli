@@ -1,0 +1,2 @@
+include scripts/sync_skill.py
+include tests/fixtures/desktop-chat.json

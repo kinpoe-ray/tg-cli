@@ -1,0 +1,26 @@
+{
+  "name": "合成会话",
+  "type": "private_supergroup",
+  "id": 123,
+  "messages": [
+    {
+      "id": 4, "type": "message", "date": "2025-01-01T00:00:02Z",
+      "from": null, "author": "匿名署名", "photo": "photos/image.jpg", "text": ""
+    },
+    {
+      "id": 2, "type": "message", "date": "2024-12-31T16:00:00", "date_unixtime": "1735689600",
+      "from": "示例甲", "from_id": "user7", "reply_to_message_id": 1,
+      "edited_unixtime": "1735689650", "forwarded_from": "示例乙",
+      "text": ["你好🙂\n", {"type": "text_link", "text": "说明", "href": "https://example.org/guide"}, " ", {"type": "pre", "text": "a = 1\n", "language": "Python"}],
+      "text_entities": [{"type": "plain", "text": "你好🙂\n"}, {"type": "text_link", "text": "说明", "href": "https://example.org/guide"}, {"type": "plain", "text": " "}, {"type": "pre", "text": "a = 1\n", "language": "Python"}]
+    },
+    {
+      "id": 3, "type": "service", "date_unixtime": 1735689601,
+      "actor": "示例丙", "actor_id": "channel123", "action": "pin_message", "message_id": 2, "text": ""
+    },
+    {
+      "id": 1, "type": "message", "date": "2025-01-01T08:00:00+08:00",
+      "from": "示例乙", "from_id": "user8", "text": "原文"
+    }
+  ]
+}
