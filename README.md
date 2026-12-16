@@ -106,6 +106,10 @@ Windows 默认使用 `%LOCALAPPDATA%\tg-history-cli`，其他系统使用 `$XDG_
 
 在装有项目依赖的 Python 环境中运行 `python -m unittest discover -s tests -v`。测试使用模拟聊天历史和临时安装目录，无需 Telegram 凭据。
 
+每次推送和提交拉取请求时，[GitHub Actions](.github/workflows/ci.yml) 会在 Linux（Python 3.10–3.15）、Windows（3.12）和 macOS（3.14）上构建源码包和 wheel 安装包。测试从安装包加载代码，避免源码目录掩盖漏打包的文件。工作流不发布版本。构建只使用仓库声明的依赖和公开的 PyPI 包，不访问 Telegram。
+
+要复现安装检查，请在独立 Python 环境中安装本次构建的 wheel，然后运行 `python -I scripts/check_install.py`。脚本把内置 Skill 安装到临时仓库，核对三个文件，再用合成样本验证首次跟踪和重复去重，不需要 Telegram 账号或外部技能仓库。
+
 ### 维护内置技能
 
 `tg_skill/bundle.json` 是发布快照。维护者在原始技能目录修改内容，确认适合分发后再同步。把下列路径换成含 `SKILL.md` 的源目录。脚本只读取 `SKILL.md`、`references/desktop.md` 和 `scripts/track.py`。构建和使用 `tg` 均无需访问源目录。

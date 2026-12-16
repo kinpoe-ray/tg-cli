@@ -1,2 +1,3 @@
 include scripts/sync_skill.py
+include scripts/check_install.py
 include tests/fixtures/desktop-chat.json
